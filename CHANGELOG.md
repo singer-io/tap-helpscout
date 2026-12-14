@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+  * Move the `conversations` and `customers` streams to the Help Scout v3 list endpoints, which page by cursor; the v2 list endpoints are removed on 2027-03-01. Their bookmarks are capped at 5 minutes before the sync started, so records changed during a sync are read again by the next one. `system_user` person types on conversations are written as `user`, as v2 returned them. [#51](https://github.com/singer-io/tap-helpscout/pull/51)
+
 ## 2.0.0
   * Refactor inherited parent-bookmark configuration for child streams. [#49](https://github.com/singer-io/tap-helpscout/pull/49)
 

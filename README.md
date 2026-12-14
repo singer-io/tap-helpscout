@@ -8,9 +8,9 @@ This tap:
 
 - Pulls raw data from the [HelpScout Mailbox API](https://developer.helpscout.com/mailbox-api/)
 - Extracts the following resources:
-  - [Conversations](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list/)
+  - [Conversations](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/)
     - [Conversation Threads](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/)
-  - [Customers](https://developer.helpscout.com/mailbox-api/endpoints/customers/list/)
+  - [Customers](https://developer.helpscout.com/mailbox-api/endpoints/customers/list-v3/)
   - [Mailboxes](https://developer.helpscout.com/mailbox-api/endpoints/mailboxes/list/)
     - [Mailbox Fields](https://developer.helpscout.com/mailbox-api/endpoints/mailboxes/mailbox-fields/)
     - [Mailbox Folders](https://developer.helpscout.com/mailbox-api/endpoints/mailboxes/mailbox-folders/)
@@ -20,15 +20,15 @@ This tap:
 - Incrementally pulls data based on the input state
 
 ## Streams
-[**conversations**](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list/)
-- Endpoint: https://api.helpscout.net/v2/conversations
+[**conversations**](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/)
+- Endpoint: https://api.helpscout.net/v3/conversations (paged by following `_links.next.href`)
 - Primary keys: id
 - Foreign keys: mailbox_id (mailboxes), assignee > id (users), created_by > id (users), primary_customer > id (customers), custom_fields > id (mailbox_fields)
 - Replication strategy: Incremental (query all, filter results)
   - Filter: status = all
   - Sort by: modifiedAt ascending
-  - Bookmark: updated_at
-- Transformations: Fields camelCase to snake_case
+  - Bookmark: updated_at, capped at 5 minutes before the sync started so conversations changed during the sync are read again next time
+- Transformations: Fields camelCase to snake_case. `created_by.type` and `assignee.type` of `system_user` (AI agents) are written as `user`, as v2 returned them.
 - Children: conversation_threads
 
 [**conversation_threads**](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/)
@@ -40,14 +40,14 @@ This tap:
 - Transformations: Fields camelCase to snake_case. De-nest attachments array node. Add parent conversation_id field.
 - Parent: conversations
 
-[**customers**](https://developer.helpscout.com/mailbox-api/endpoints/customers/list/)
-- Endpoint: https://api.helpscout.net/v2/customers
+[**customers**](https://developer.helpscout.com/mailbox-api/endpoints/customers/list-v3/)
+- Endpoint: https://api.helpscout.net/v3/customers (paged by following `_links.next.href`)
 - Primary keys: id
 - Foreign keys: None
 - Replication strategy: Incremental (query filtered)
   - Bookmark query parameter: modifiedSince
-  - Sort by: modifiedAt ascending
-  - Bookmark: updated_at (date-time)
+  - Sort by: createdAt descending (fixed by the API)
+  - Bookmark: updated_at (date-time), the max of the sync capped at 5 minutes before the sync started, so customers changed during the sync are read again next time
 - Transformations: Fields camelCase to snake_case. De-nest the following nodes: address, chats, emails, phones, social_profiles, websites.
 
 [**mailboxes**](https://developer.helpscout.com/mailbox-api/endpoints/mailboxes/list/)

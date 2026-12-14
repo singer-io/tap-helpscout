@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from .abstract import IncrementalStream
 
 
@@ -12,5 +14,8 @@ class Conversations(IncrementalStream):
     replication_query_field = "modifiedSince"
     data_key = "conversations"
     params = {"status": "all", "sortField": "modifiedAt", "sortOrder": "asc"}
+    api_version = "v3"
+    cursor_pagination = True
+    bookmark_lookback = timedelta(minutes=5)
     child_streams = ["conversation_threads"]
     is_child = False
