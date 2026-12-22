@@ -2,6 +2,7 @@
 
 ## 2.1.0
   * Move the `conversations` and `customers` streams to the Help Scout v3 list endpoints, which page by cursor; the v2 list endpoints are removed on 2027-03-01. Their bookmarks are capped at 5 minutes before the sync started, so records changed during a sync are read again by the next one. `system_user` person types on conversations are written as `user`, as v2 returned them. [#51](https://github.com/singer-io/tap-helpscout/pull/51)
+  * Send `modifiedSince`, and `start` on `happiness_ratings_report`, in the only date format the API accepts (`yyyy-MM-dd'T'HH:mm:ss'Z'`). Since 2.0.0 the stored bookmark could carry fractional seconds, which the API rejects with a 400. [#51](https://github.com/singer-io/tap-helpscout/pull/51)
 
 ## 2.0.0
   * Refactor inherited parent-bookmark configuration for child streams. [#49](https://github.com/singer-io/tap-helpscout/pull/49)

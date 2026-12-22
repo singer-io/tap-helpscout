@@ -22,3 +22,10 @@ def parse_date(date_value):
             return datetime.strptime(date_value, date_format)
         except ValueError:
             continue
+
+
+def format_api_date(date_value):
+    """Return the date in the only format the API's date parameters accept,
+    `yyyy-MM-dd'T'HH:mm:ss'Z'`. Values that can't be parsed are returned unchanged."""
+    parsed_date = parse_date(date_value) if isinstance(date_value, str) else None
+    return parsed_date.strftime("%Y-%m-%dT%H:%M:%SZ") if parsed_date else date_value

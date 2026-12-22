@@ -41,9 +41,6 @@ def iso(value):
 
 class TestConversationsCursorPagination(unittest.TestCase):
 
-    def setUp(self):
-        Conversations.params = {"status": "all", "sortField": "modifiedAt", "sortOrder": "asc"}
-
     def test_requests_v3_conversations_with_the_sync_parameters(self):
         client = MagicMock()
         client.get.return_value = page("conversations", [{"id": 1, "userUpdatedAt": "2024-03-01T00:00:00Z"}])
@@ -110,14 +107,11 @@ class TestConversationsCursorPagination(unittest.TestCase):
         self.assertEqual(len(records), 1)
         args, kwargs = client.get.call_args
         self.assertEqual(args[0], "/conversations/123/threads")
-        self.assertNotIn("url", kwargs)
+        self.assertEqual(kwargs["url"], "https://api.helpscout.net/v2/conversations/123/threads")
         self.assertIn("page=1", kwargs["params"])
 
 
 class TestCustomersCursorPagination(unittest.TestCase):
-
-    def setUp(self):
-        Customers.params = {}
 
     def test_requests_v3_customers_with_only_modified_since(self):
         client = MagicMock()
@@ -168,7 +162,6 @@ class TestCheckAccessUrls(unittest.TestCase):
 
     def test_customers_check_access_against_v3(self):
         client = MagicMock()
-        Customers.params = {}
 
         self.assertTrue(Customers(client=client, start_date="2020-01-01T00:00:00Z").check_access())
         self.assertEqual(client.get.call_args.kwargs["url"], f"{V3}/customers")
@@ -188,7 +181,6 @@ class TestRealClientRequests(unittest.TestCase):
         session_request.return_value = response
         config = {"client_id": "i", "client_secret": "s", "refresh_token": "r",
                   "user_agent": "test", "access_token": "t"}
-        Customers.params = {}
 
         with HelpScoutClient("/path/to/config", config) as client:
             list(Customers(client=client, start_date="2020-01-01T00:00:00Z").get_records(
@@ -212,7 +204,6 @@ class TestSystemUserType(unittest.TestCase):
             "assignee": {"id": 5, "type": "system_user"},
             "primaryCustomer": {"id": 9, "type": "customer"},
         }])
-        Conversations.params = {"status": "all", "sortField": "modifiedAt", "sortOrder": "asc"}
 
         record = list(Conversations(client=client, start_date="2020-01-01T00:00:00Z").get_records({}))[0]
 
@@ -225,7 +216,6 @@ class TestCustomersBookmark(unittest.TestCase):
     """v3 List Customers returns customers newest-created first, not by updated_at."""
 
     def setUp(self):
-        Customers.params = {}
         self.schema = {"type": "object", "properties": {
             "id": {"type": "integer"},
             "updated_at": {"type": ["null", "string"], "format": "date-time"},
@@ -306,3 +296,38 @@ class TestCustomersBookmark(unittest.TestCase):
         stream.process_records(state, self.schema, self.metadata)
 
         self.assertEqual(state["bookmarks"]["customers"], previous)
+
+    @patch("tap_helpscout.streams.abstract.write_state")
+    @patch("tap_helpscout.streams.abstract.singer.write_record")
+    def test_next_sync_sends_the_stored_bookmark_in_the_api_date_format(self, _write, _state):
+        # The Transformer writes fractional seconds, which the API rejects with a 400
+        stream = self.stream_with_pages(["2024-06-01T11:50:00Z"])
+        state = {"bookmarks": {"customers": "2024-01-01T00:00:00Z"}}
+
+        stream.process_records(state, self.schema, self.metadata)
+
+        self.assertEqual(state["bookmarks"]["customers"], "2024-06-01T11:50:00.000000Z")
+        self.assertEqual(stream.make_request_params(state), "modifiedSince=2024-06-01T11:50:00Z")
+
+
+class TestConversationsBookmark(unittest.TestCase):
+    """Conversations is a parent stream: its bookmark is saved after its child streams finish."""
+
+    @patch("tap_helpscout.streams.abstract.singer.write_record")
+    def test_deferred_parent_bookmark_is_capped_before_the_sync_start(self, _write):
+        before = datetime.now(timezone.utc)
+        client = MagicMock()
+        client.get.return_value = page(
+            "conversations", [{"id": 1, "userUpdatedAt": iso(before + timedelta(minutes=1))}])
+        schema = {"type": "object", "properties": {
+            "id": {"type": "integer"},
+            "updated_at": {"type": ["null", "string"], "format": "date-time"},
+        }}
+        state = {"bookmarks": {"conversations": "2024-01-01T00:00:00Z"}}
+
+        Conversations(client=client, start_date="2020-01-01T00:00:00Z").process_records(
+            state, schema, to_map(Conversations.get_metadata(schema)), is_parent=True, persist_bookmark=False)
+
+        bookmark = parse_date(state["bookmarks"]["conversations"]).replace(tzinfo=timezone.utc)
+        self.assertLessEqual(bookmark, before - timedelta(minutes=5) + timedelta(seconds=1))
+        self.assertGreaterEqual(bookmark, before - timedelta(minutes=5) - timedelta(seconds=1))

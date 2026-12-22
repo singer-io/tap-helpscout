@@ -34,8 +34,23 @@ class TestMakeRequestParams(unittest.TestCase):
         """Test params for happiness_ratings_report special handling."""
         stream = HappinessRatingsReport(client=MagicMock(), start_date="2020-01-01")
         result = stream.make_request_params({})
-        self.assertIn("start=2020-01-01", result)
+        # A date-only start_date is sent in the date-time format the API requires
+        self.assertIn("start=2020-01-01T00:00:00Z&", result)
         self.assertIn("end=", result)  # end should be current datetime
+
+    def test_make_request_params_sends_dates_in_the_api_format(self):
+        """Test every bookmark format the tap can hold is sent as yyyy-MM-dd'T'HH:mm:ss'Z'."""
+        stream = Conversations(client=MagicMock(), start_date="2020-01-01")
+        for bookmark, expected in (
+            ("2024-06-01T11:50:00Z", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00.000000Z", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00+00:00", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00.123456+00:00", "2024-06-01T11:50:00Z"),
+            ("2024-06-01", "2024-06-01T00:00:00Z"),
+        ):
+            with self.subTest(bookmark=bookmark):
+                params = stream.make_request_params({"bookmarks": {"conversations": bookmark}}).split("&")
+                self.assertIn(f"modifiedSince={expected}", params)
 
     def test_make_request_params_with_empty_state(self):
         """Test params generation with empty state uses start_date."""

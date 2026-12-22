@@ -8,7 +8,7 @@ from singer.bookmarks import ensure_bookmark_path
 from singer.metadata import get_standard_metadata, to_list, to_map, write
 
 from tap_helpscout.exceptions import Http403Error
-from tap_helpscout.helpers import parse_date
+from tap_helpscout.helpers import format_api_date, parse_date
 from tap_helpscout.transform import transform_json
 
 logger = singer.get_logger()
@@ -140,10 +140,10 @@ class BaseStream(ABC):
     def make_request_params(self, state) -> str:
         """Generates request params required to send an API request."""
         if self.replication_query_field:
-            self.params[self.replication_query_field] = self.get_bookmark(state)
+            self.params[self.replication_query_field] = format_api_date(self.get_bookmark(state))
         if self.tap_stream_id == "happiness_ratings_report":
             # start and end params filters out records based on ratingCreatedAt field
-            self.params["start"] = self.get_bookmark(state)
+            self.params["start"] = format_api_date(self.get_bookmark(state))
             self.params["end"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return '&'.join([f'{key}={value}' for (key, value) in self.params.items()])
 
@@ -154,12 +154,12 @@ class BaseStream(ABC):
             return
         page = total_pages = 1
         path = self.path.format(parent_id) if parent_id else self.path
+        url = self.base_url + path
         query_string = self.make_request_params(state)
         while page <= total_pages:
             query_string_tmp = f"{query_string}&page={page}"
-            logger.info(f'URL for {self.tap_stream_id}: https://api.helpscout.net/v2{path}?'
-                        f'{query_string_tmp}')
-            data = self.client.get(path, params=query_string_tmp, endpoint=self.tap_stream_id)
+            logger.info(f'URL for {self.tap_stream_id}: {url}?{query_string_tmp}')
+            data = self.client.get(path, url=url, params=query_string_tmp, endpoint=self.tap_stream_id)
             yield from self.transform_records(data)
             page = data["page"] if self.tap_stream_id == "happiness_ratings_report" else \
                 data["page"]["number"]
