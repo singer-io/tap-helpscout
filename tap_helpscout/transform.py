@@ -71,6 +71,10 @@ def transform_conversations(this_json, path=None):
         updated_at = max(i for i in max_date if i is not None)
 
         this_json[path][i]["updated_at"] = updated_at
+        # v3 returns AI agents as `system_user`; v2, and the threads stream, return them as `user`
+        for person in ("created_by", "assignee"):
+            if isinstance(record.get(person), dict) and record[person].get("type") == "system_user":
+                record[person]["type"] = "user"
         i = i + 1
     return this_json
 

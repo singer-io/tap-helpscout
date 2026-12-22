@@ -8,7 +8,7 @@ from singer.bookmarks import ensure_bookmark_path
 from singer.metadata import get_standard_metadata, to_list, to_map, write
 
 from tap_helpscout.exceptions import Http403Error
-from tap_helpscout.helpers import parse_date
+from tap_helpscout.helpers import format_api_date, parse_date
 from tap_helpscout.transform import transform_json
 
 logger = singer.get_logger()
@@ -19,6 +19,13 @@ class BaseStream(ABC):
 
     parent_id_field = ""
     inherit_parent_bookmark = False
+    # Streams on the v3 list endpoints page by following `_links.next.href` instead of page numbers
+    api_version = "v2"
+    cursor_pagination = False
+    # How far before the sync start the bookmark is capped (None: no cap). A cursor stream
+    # can't return a record again once it has paged past it, so a change made during the
+    # sync is only picked up if the next sync starts from before it.
+    bookmark_lookback = None
 
     @property
     @abstractmethod
@@ -91,6 +98,11 @@ class BaseStream(ABC):
         self.client = client
         self.start_date = start_date
 
+    @property
+    def base_url(self) -> str:
+        """Base URL of the API version the stream reads from."""
+        return f"https://api.helpscout.net/{self.api_version}"
+
     def check_access(self, state=None) -> bool:
         """Verify that the API credentials have read access to this stream.
 
@@ -105,7 +117,7 @@ class BaseStream(ABC):
         params = self.make_request_params(state)
         logger.info("Checking access for stream '{}'".format(self.tap_stream_id))
         try:
-            self.client.get(self.path, params=params)
+            self.client.get(self.path, url=self.base_url + self.path, params=params)
             return True
         except Http403Error as err:
             logger.warning(
@@ -128,23 +140,26 @@ class BaseStream(ABC):
     def make_request_params(self, state) -> str:
         """Generates request params required to send an API request."""
         if self.replication_query_field:
-            self.params[self.replication_query_field] = self.get_bookmark(state)
+            self.params[self.replication_query_field] = format_api_date(self.get_bookmark(state))
         if self.tap_stream_id == "happiness_ratings_report":
             # start and end params filters out records based on ratingCreatedAt field
-            self.params["start"] = self.get_bookmark(state)
+            self.params["start"] = format_api_date(self.get_bookmark(state))
             self.params["end"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return '&'.join([f'{key}={value}' for (key, value) in self.params.items()])
 
     def get_records(self, state: Dict, parent_id=None) -> Iterator[Dict]:
         """Retrieves records from API as paginated streams"""
+        if self.cursor_pagination:
+            yield from self.get_cursor_records(state)
+            return
         page = total_pages = 1
         path = self.path.format(parent_id) if parent_id else self.path
+        url = self.base_url + path
         query_string = self.make_request_params(state)
         while page <= total_pages:
             query_string_tmp = f"{query_string}&page={page}"
-            logger.info(f'URL for {self.tap_stream_id}: https://api.helpscout.net/v2{path}?'
-                        f'{query_string_tmp}')
-            data = self.client.get(path, params=query_string_tmp, endpoint=self.tap_stream_id)
+            logger.info(f'URL for {self.tap_stream_id}: {url}?{query_string_tmp}')
+            data = self.client.get(path, url=url, params=query_string_tmp, endpoint=self.tap_stream_id)
             yield from self.transform_records(data)
             page = data["page"] if self.tap_stream_id == "happiness_ratings_report" else \
                 data["page"]["number"]
@@ -153,6 +168,33 @@ class BaseStream(ABC):
             if page == 0:
                 break
             page += 1
+
+    def get_cursor_records(self, state: Dict) -> Iterator[Dict]:
+        """Retrieves records from a cursor-paginated endpoint, following `_links.next.href`
+        until it is absent. The next link already carries every parameter of the request."""
+        url = self.base_url + self.path
+        params = self.make_request_params(state)
+        while url:
+            logger.info(f"URL for {self.tap_stream_id}: {url}{'?' + params if params else ''}")
+            data = self.client.get(self.path, url=url, params=params, endpoint=self.tap_stream_id)
+            yield from self.transform_records(data)
+            url = ((data.get("_links") or {}).get("next") or {}).get("href")
+            params = None
+
+    def cap_bookmark(self, max_bookmark_value, current_bookmark, sync_started_at: datetime):
+        """Caps the bookmark at the sync start minus `bookmark_lookback`, so records changed
+        while the sync was running (or indexed late) are read again by the next sync. Never
+        moves the bookmark backwards."""
+        if self.bookmark_lookback is None or not max_bookmark_value:
+            return max_bookmark_value
+        cap = (sync_started_at - self.bookmark_lookback).astimezone(timezone.utc).replace(tzinfo=None)
+        parsed_max = parse_date(max_bookmark_value)
+        if parsed_max is None or parsed_max <= cap:
+            return max_bookmark_value
+        parsed_current = parse_date(current_bookmark) if current_bookmark else None
+        if parsed_current is not None and parsed_current >= cap:
+            return current_bookmark
+        return cap.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def transform_records(self, data: Dict) -> List:
         """Transforms keys in extracted data"""
@@ -168,6 +210,7 @@ class BaseStream(ABC):
         """Processes and writes transformed data"""
 
         parent_ids = set()
+        sync_started_at = datetime.now(timezone.utc)
         current_bookmark = max_bookmark_value = self.get_bookmark(state)
         parsed_current_bookmark = parse_date(current_bookmark) if current_bookmark else None
         parent_bookmark = state.get("bookmarks", {}).get(self.parent) if self.parent else None
@@ -218,6 +261,7 @@ class BaseStream(ABC):
                         singer.write_record(self.tap_stream_id, transformed_record)
                         counter.increment()
                 if self.replication_method == "INCREMENTAL":
+                    max_bookmark_value = self.cap_bookmark(max_bookmark_value, current_bookmark, sync_started_at)
                     if persist_bookmark:
                         self.write_bookmark(state, max_bookmark_value)
                     else:

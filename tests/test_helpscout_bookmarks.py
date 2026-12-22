@@ -1,20 +1,48 @@
+from datetime import datetime, timedelta, timezone
+
+import dateutil.parser
 from base import HelpscoutBaseTest
 from tap_tester import LOGGER, connections, menagerie, runner
 
 
 class BookmarksTest(HelpscoutBaseTest):
+    # Streams whose bookmark is capped at BOOKMARK_LOOKBACK before the sync started
+    CAPPED_BOOKMARK_STREAMS = {"conversations", "customers"}
+    BOOKMARK_LOOKBACK = timedelta(minutes=5)
+
     def name(self):
         return "tap_helpscout_tests_using_shared_token_chaining"
 
     def test_name(self):
         LOGGER.info("Bookmarks Test for tap-helpscout")
 
+    def assert_capped_bookmark(self, bookmark, replication_key_values, sync_window):
+        """Verify the bookmark is the newest replication key value or, when a record changed
+        within the lookback, the cap. The stream starts syncing at some point in sync_window,
+        and the cap drops fractions of a second."""
+        bookmark = dateutil.parser.parse(bookmark)
+        newest = max(map(dateutil.parser.parse, replication_key_values), default=None)
+        if bookmark == newest:
+            return
+        before, after = sync_window
+        self.assertGreaterEqual(
+            bookmark,
+            before - self.BOOKMARK_LOOKBACK - timedelta(seconds=1),
+            msg="Bookmark is neither the newest replication key value nor the cap",
+        )
+        self.assertLessEqual(
+            bookmark,
+            after - self.BOOKMARK_LOOKBACK,
+            msg="Bookmark is neither the newest replication key value nor the cap",
+        )
+
     def test_run(self):
         """
         - Verify for each incremental stream you can do a sync which records bookmarks
           and that the format matches expectations.
         - Verify that a bookmark doesn't exist for full table streams.
-        - Verify the bookmark is the max value sent to the target for the a given replication key.
+        - Verify the bookmark is the max value sent to the target for the a given replication key,
+          or the cap for the streams that cap it at 5 minutes before the sync started.
         - Verify 2nd sync respects the bookmark. All data of the 2nd sync is >= the bookmark
           from the first sync. The number of records in the 2nd sync is less then the first
         """
@@ -38,7 +66,9 @@ class BookmarksTest(HelpscoutBaseTest):
         # Run first sync
         ########################
 
+        before_first_sync = datetime.now(timezone.utc)
         first_sync_record_count = self.run_and_verify_sync(conn_id)
+        first_sync_window = (before_first_sync, datetime.now(timezone.utc))
         first_sync_records = runner.get_records_from_target_output()
         first_sync_bookmarks = menagerie.get_state(conn_id)
 
@@ -57,7 +87,9 @@ class BookmarksTest(HelpscoutBaseTest):
         # Run Second sync
         #######################
 
+        before_second_sync = datetime.now(timezone.utc)
         second_sync_record_count = self.run_and_verify_sync(conn_id)
+        second_sync_window = (before_second_sync, datetime.now(timezone.utc))
         second_sync_records = runner.get_records_from_target_output()
         second_sync_bookmarks = menagerie.get_state(conn_id)
 
@@ -105,17 +137,30 @@ class BookmarksTest(HelpscoutBaseTest):
                     self.assertIsNotNone(first_bookmark_value)
                     self.assertIsNotNone(second_bookmark_value)
 
-                    # verify the 2nd bookmark is equal to 1st sync bookmark
-                    self.assertEqual(first_bookmark_value, second_bookmark_value)
+                    is_capped = stream in self.CAPPED_BOOKMARK_STREAMS
+                    if is_capped:
+                        # a record changed within the lookback caps the bookmark, so it can differ
+                        # between syncs and be older than the newest record
+                        for bookmark, messages, sync_window in (
+                            (first_bookmark_value, first_sync_messages, first_sync_window),
+                            (second_bookmark_value, second_sync_messages, second_sync_window),
+                        ):
+                            self.assert_capped_bookmark(
+                                bookmark, [record[replication_key] for record in messages], sync_window
+                            )
+                    else:
+                        # verify the 2nd bookmark is equal to 1st sync bookmark
+                        self.assertEqual(first_bookmark_value, second_bookmark_value)
 
                     for record in first_sync_messages:
                         replication_key_value = record.get(replication_key)
                         # verify 1st sync bookmark value is the max replication key value for a given stream
-                        self.assertLessEqual(
-                            replication_key_value,
-                            first_bookmark_value_utc,
-                            msg="First sync bookmark was set incorrectly, a record with a greater replication key value was synced",
-                        )
+                        if not is_capped:
+                            self.assertLessEqual(
+                                replication_key_value,
+                                first_bookmark_value_utc,
+                                msg="First sync bookmark was set incorrectly, a record with a greater replication key value was synced",
+                            )
 
                     for record in second_sync_messages:
                         replication_key_value = record.get(replication_key)
@@ -126,11 +171,12 @@ class BookmarksTest(HelpscoutBaseTest):
                             msg="Second sync records do not respect the previous bookmark",
                         )
                         # verify the 2nd sync bookmark value is the max replication key value for a given stream
-                        self.assertLessEqual(
-                            replication_key_value,
-                            second_bookmark_value_utc,
-                            msg="Second sync bookmark was set incorrectly, a record with a greater replication key value was synced",
-                        )
+                        if not is_capped:
+                            self.assertLessEqual(
+                                replication_key_value,
+                                second_bookmark_value_utc,
+                                msg="Second sync bookmark was set incorrectly, a record with a greater replication key value was synced",
+                            )
 
                     # verify that we get less data in the 2nd sync
                     self.assertLess(

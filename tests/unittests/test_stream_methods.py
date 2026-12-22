@@ -8,6 +8,7 @@ from tap_helpscout.streams.conversations import Conversations
 from tap_helpscout.streams.conversation_threads import ConversationThreads
 from tap_helpscout.streams.mailbox_fields import MailBoxFields
 from tap_helpscout.streams.happiness_ratings_report import HappinessRatingsReport
+from tap_helpscout.streams.users import Users
 
 
 class TestMakeRequestParams(unittest.TestCase):
@@ -33,8 +34,23 @@ class TestMakeRequestParams(unittest.TestCase):
         """Test params for happiness_ratings_report special handling."""
         stream = HappinessRatingsReport(client=MagicMock(), start_date="2020-01-01")
         result = stream.make_request_params({})
-        self.assertIn("start=2020-01-01", result)
+        # A date-only start_date is sent in the date-time format the API requires
+        self.assertIn("start=2020-01-01T00:00:00Z&", result)
         self.assertIn("end=", result)  # end should be current datetime
+
+    def test_make_request_params_sends_dates_in_the_api_format(self):
+        """Test every bookmark format the tap can hold is sent as yyyy-MM-dd'T'HH:mm:ss'Z'."""
+        stream = Conversations(client=MagicMock(), start_date="2020-01-01")
+        for bookmark, expected in (
+            ("2024-06-01T11:50:00Z", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00.000000Z", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00+00:00", "2024-06-01T11:50:00Z"),
+            ("2024-06-01T11:50:00.123456+00:00", "2024-06-01T11:50:00Z"),
+            ("2024-06-01", "2024-06-01T00:00:00Z"),
+        ):
+            with self.subTest(bookmark=bookmark):
+                params = stream.make_request_params({"bookmarks": {"conversations": bookmark}}).split("&")
+                self.assertIn(f"modifiedSince={expected}", params)
 
     def test_make_request_params_with_empty_state(self):
         """Test params generation with empty state uses start_date."""
@@ -87,13 +103,13 @@ class TestGetRecords(unittest.TestCase):
     """Test BaseStream.get_records() method."""
 
     def test_get_records_single_page(self):
-        """Test get_records with single page response."""
+        """Test get_records with single page response on a page-numbered stream."""
         mock_client = MagicMock()
         mock_client.get.return_value = {
             "page": {"number": 1, "totalPages": 1},
-            "_embedded": {"conversations": [{"id": 1}]}
+            "_embedded": {"users": [{"id": 1}]}
         }
-        stream = Conversations(client=mock_client, start_date="2020-01-01")
+        stream = Users(client=mock_client, start_date="2020-01-01")
 
         with patch.object(stream, "transform_records", return_value=[{"id": 1}]):
             records = list(stream.get_records({}))
@@ -102,13 +118,13 @@ class TestGetRecords(unittest.TestCase):
         self.assertEqual(records[0]["id"], 1)
 
     def test_get_records_multiple_pages(self):
-        """Test get_records with multiple pages."""
+        """Test get_records with multiple pages on a page-numbered stream."""
         mock_client = MagicMock()
         mock_client.get.side_effect = [
-            {"page": {"number": 1, "totalPages": 2}, "_embedded": {"conversations": [{"id": 1}]}},
-            {"page": {"number": 2, "totalPages": 2}, "_embedded": {"conversations": [{"id": 2}]}},
+            {"page": {"number": 1, "totalPages": 2}, "_embedded": {"users": [{"id": 1}]}},
+            {"page": {"number": 2, "totalPages": 2}, "_embedded": {"users": [{"id": 2}]}},
         ]
-        stream = Conversations(client=mock_client, start_date="2020-01-01")
+        stream = Users(client=mock_client, start_date="2020-01-01")
 
         with patch.object(stream, "transform_records", side_effect=[[{"id": 1}], [{"id": 2}]]):
             records = list(stream.get_records({}))
